@@ -1,0 +1,34 @@
+name: knee_research
+channels:
+  - defaults
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - numpy
+  - pandas
+  - matplotlib
+  - seaborn
+  - scikit-learn
+  - pillow
+  - tqdm
+  - jupyter
+  - ipykernel
+  - ipywidgets
+  # OpenCV via conda-forge
+  - conda-forge::opencv
+  - pip:
+    # PyTorch with MPS (Apple Silicon) support
+    - torch>=2.2.0
+    - torchvision>=0.17.0
+    - torchaudio>=2.2.0
+    # Model architectures
+    - timm>=0.9.0
+    # Grad-CAM
+    - grad-cam>=1.4.8
+    # Additional utilities
+    - tensorboard>=2.15.0
+    - scikit-image>=0.22.0
+    - imageio>=2.33.0
+    - nbformat>=5.9.0
+    - nbconvert>=7.10.0
