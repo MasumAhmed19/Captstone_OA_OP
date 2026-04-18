@@ -274,10 +274,13 @@ def plot_gradcam_comparison(
 
 def run_gradcam_analysis(args=None):
     device = Config.DEVICE
+    use_preprocessed = getattr(args, "use_preprocessed", Config.USE_PREPROCESSED_DATA)
+    koa_root = Config.get_koa_data_dir(use_preprocessed=use_preprocessed)
 
     print("\n" + "=" * 60)
     print("  Phase 7: Grad-CAM Analysis & Clinical Attention Score")
     print("=" * 60)
+    print(f"  KOA root       : {koa_root}")
 
     # ── Load model ────────────────────────────────────────────────────────────
     model_path = Config.CHECKPOINT_DIR / "multitask" / "best.pth"
@@ -286,9 +289,13 @@ def run_gradcam_analysis(args=None):
         print("  Run: python src/train_multitask.py  first.")
         sys.exit(1)
 
-    model = MultiTaskKneeModel(pretrained=False).to(device)
+    ckpt_meta = torch.load(model_path, map_location="cpu")
+    model_backbone = ckpt_meta.get("backbone", Config.BACKBONE)
+
+    model = MultiTaskKneeModel(backbone_name=model_backbone, pretrained=False).to(device)
     ckpt  = load_checkpoint(model_path, model, device=device)
     model.eval()
+    print(f"  Model backbone: {model_backbone}")
     print(f"  Model loaded from epoch {ckpt.get('epoch', '?')}")
 
     num_samples = getattr(args, "num_samples", 50)
@@ -299,7 +306,7 @@ def run_gradcam_analysis(args=None):
     # ── Dataset ───────────────────────────────────────────────────────────────
     try:
         ds = DualLabelDataset(
-            koa_root=Config.KOA_RAW,
+            koa_root=koa_root,
             pseudo_labels_path=Config.PSEUDO_LABELS_PATH,
             split=split,
             transform=get_transforms("val"),   # no augmentation for analysis
@@ -406,6 +413,11 @@ def parse_args():
     p.add_argument("--num_samples", type=int, default=50)
     p.add_argument("--split",       type=str, default="test", choices=["train", "val", "test"])
     p.add_argument("--seed",        type=int, default=Config.SEED)
+    p.add_argument("--use_preprocessed", dest="use_preprocessed", action="store_true",
+                   help="Run on data/preprocessed/KOA_kaggle")
+    p.add_argument("--use_raw", dest="use_preprocessed", action="store_false",
+                   help="Run on data/raw/KOA_kaggle")
+    p.set_defaults(use_preprocessed=Config.USE_PREPROCESSED_DATA)
     return p.parse_args()
 
 

@@ -271,6 +271,7 @@ class DualLabelDataset(Dataset):
             "image"     : Tensor [C, H, W],
             "koa_label" : LongTensor scalar,
             "kop_label" : LongTensor scalar,
+            "kop_confidence": FloatTensor scalar,
             "path"      : str,
         }
     """
@@ -314,6 +315,8 @@ class DualLabelDataset(Dataset):
                             "path"      : key,
                             "koa_label" : grade,
                             "kop_label" : int(entry["label"]),
+                            "kop_confidence": float(entry.get("confidence", 0.0)),
+                            "source"    : str(entry.get("source", "unknown")),
                         })
 
         if not self.samples:
@@ -336,6 +339,8 @@ class DualLabelDataset(Dataset):
             "image"     : image,
             "koa_label" : torch.tensor(s["koa_label"], dtype=torch.long),
             "kop_label" : torch.tensor(s["kop_label"], dtype=torch.long),
+            "kop_confidence": torch.tensor(s["kop_confidence"], dtype=torch.float32),
+            "source"    : s["source"],
             "path"      : s["path"],
         }
 
@@ -344,6 +349,12 @@ class DualLabelDataset(Dataset):
 
     def get_kop_labels(self) -> List[int]:
         return [s["kop_label"] for s in self.samples]
+
+    def get_kop_confidences(self) -> List[float]:
+        return [s["kop_confidence"] for s in self.samples]
+
+    def get_sources(self) -> List[str]:
+        return [s["source"] for s in self.samples]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

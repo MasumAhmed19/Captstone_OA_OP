@@ -1,12 +1,13 @@
 """
 src/train_teacher.py — Train the binary KOP teacher model.
 
-Phase 3: Train EfficientNet-B3 on combined KOP dataset (Normal / Osteoporosis).
+Phase 3: Train EfficientNet-B0..B4 on combined KOP dataset (Normal / Osteoporosis).
 The resulting model is used as the teacher for pseudo-labeling KOA images.
 
 Usage:
     python src/train_teacher.py
-    python src/train_teacher.py --epochs 30 --batch_size 8
+    python src/train_teacher.py --epochs 30 --batch_size 4
+    python src/train_teacher.py --backbone efficientnet_b2
 """
 
 import argparse
@@ -48,6 +49,14 @@ def parse_args():
     p.add_argument("--wd",          type=float, default=Config.WEIGHT_DECAY)
     p.add_argument("--patience",    type=int,   default=Config.EARLY_STOPPING_PATIENCE)
     p.add_argument("--seed",        type=int,   default=Config.SEED)
+    p.add_argument("--backbone",    type=str,   default=Config.TEACHER_BACKBONE,
+                   choices=Config.AVAILABLE_EFFICIENTNET_BACKBONES,
+                   help="Teacher backbone")
+    p.add_argument("--use_preprocessed", dest="use_preprocessed", action="store_true",
+                   help="Train using data/preprocessed/KOP_binary")
+    p.add_argument("--use_raw", dest="use_preprocessed", action="store_false",
+                   help="Train using data/raw/KOP_binary")
+    p.set_defaults(use_preprocessed=Config.USE_PREPROCESSED_DATA)
     p.add_argument("--no_pretrain", action="store_true", help="Skip ImageNet weights")
     return p.parse_args()
 
@@ -97,6 +106,8 @@ def train_teacher(args=None):
     if args is None:
         args = parse_args()
 
+    args.backbone = getattr(args, "backbone", Config.TEACHER_BACKBONE)
+
     set_all_seeds(args.seed)
     device = Config.DEVICE
     ckpt_dir = Config.CHECKPOINT_DIR / "teacher"
@@ -106,21 +117,25 @@ def train_teacher(args=None):
     print("  Phase 3: Binary KOP Teacher Training")
     print("=" * 60)
     print(f"  Device       : {device}")
-    print(f"  Backbone     : EfficientNet-B3")
+    print(f"  Backbone     : {args.backbone}")
     print(f"  Epochs       : {args.epochs}")
     print(f"  Batch size   : {args.batch_size}")
     print(f"  LR           : {args.lr}")
+    print(f"  Preprocessed : {args.use_preprocessed}")
     print(f"  Checkpoints  : {ckpt_dir}\n")
+
+    kop_root = Config.get_kop_data_dir(use_preprocessed=args.use_preprocessed)
+    print(f"  KOP root     : {kop_root}")
 
     # ── Datasets ──────────────────────────────────────────────────────────────
     print("Loading datasets...")
     try:
-        train_ds = BinaryKOPDataset(Config.KOP_RAW, split="train", transform=get_transforms("train"))
-        val_ds   = BinaryKOPDataset(Config.KOP_RAW, split="val",   transform=get_transforms("val"))
+        train_ds = BinaryKOPDataset(kop_root, split="train", transform=get_transforms("train"))
+        val_ds   = BinaryKOPDataset(kop_root, split="val",   transform=get_transforms("val"))
     except RuntimeError as e:
         print(f"\n✗ Dataset error: {e}")
         print("  Make sure data is placed at:")
-        print(f"    {Config.KOP_RAW}/train/normal/ and {Config.KOP_RAW}/train/osteoporosis/")
+        print(f"    {kop_root}/train/normal/ and {kop_root}/train/osteoporosis/")
         sys.exit(1)
 
     print(f"  Train : {len(train_ds):,} images  {train_ds.class_counts()}")
@@ -132,7 +147,10 @@ def train_teacher(args=None):
                               num_workers=Config.NUM_WORKERS)
 
     # ── Model ─────────────────────────────────────────────────────────────────
-    model = BinaryKOPTeacher(pretrained=not args.no_pretrain).to(device)
+    model = BinaryKOPTeacher(
+        pretrained=not args.no_pretrain,
+        backbone_name=args.backbone,
+    ).to(device)
     print(f"\n  Model parameters: {sum(p.numel() for p in model.parameters()):,}")
 
     # ── Loss / optimizer / scheduler ──────────────────────────────────────────
@@ -173,6 +191,7 @@ def train_teacher(args=None):
             "optimizer_state_dict" : optimizer.state_dict(),
             "scheduler_state_dict" : scheduler.state_dict(),
             "val_acc"           : val_acc,
+            "backbone"          : args.backbone,
             "history"           : history,
         }
         save_checkpoint(ckpt, ckpt_dir, "latest.pth")

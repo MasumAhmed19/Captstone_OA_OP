@@ -17,8 +17,10 @@ import numpy as np
 import torch
 from sklearn.metrics import (
     accuracy_score,
+    balanced_accuracy_score,
     cohen_kappa_score,
     confusion_matrix,
+    matthews_corrcoef,
     precision_recall_fscore_support,
 )
 from tqdm import tqdm
@@ -63,23 +65,36 @@ def quadratic_weighted_kappa(y_true: np.ndarray, y_pred: np.ndarray, num_classes
 def binary_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict:
     """Full metric suite for binary classification (KOP)."""
     acc = accuracy_score(y_true, y_pred)
+    bal_acc = balanced_accuracy_score(y_true, y_pred)
     p, r, f1, _ = precision_recall_fscore_support(y_true, y_pred, average=None, zero_division=0)
     macro_f1  = np.mean(f1)
     kappa     = cohen_kappa_score(y_true, y_pred)
+    mcc       = matthews_corrcoef(y_true, y_pred)
     cm        = confusion_matrix(y_true, y_pred, labels=[0, 1])
 
     # Compute specificity and sensitivity
     tn, fp, fn, tp = cm.ravel() if cm.shape == (2, 2) else (0, 0, 0, 0)
     sensitivity = tp / (tp + fn + 1e-8)
     specificity = tn / (tn + fp + 1e-8)
+    degenerate_prediction = len(np.unique(y_pred)) == 1
+    warning = ""
+    if degenerate_prediction or sensitivity < 0.10 or bal_acc < 0.55:
+        warning = (
+            "Potential class-collapse detected in binary predictions. "
+            "Check pseudo-label balance and class weighting."
+        )
 
     return {
         "task"             : "Binary KOP",
         "accuracy"         : float(acc),
+        "balanced_accuracy": float(bal_acc),
         "macro_f1"         : float(macro_f1),
         "kappa"            : float(kappa),
+        "mcc"              : float(mcc),
         "sensitivity"      : float(sensitivity),
         "specificity"      : float(specificity),
+        "degenerate_prediction": bool(degenerate_prediction),
+        "warning"          : warning,
         "per_class_precision" : p.tolist(),
         "per_class_recall"    : r.tolist(),
         "per_class_f1"        : f1.tolist(),
@@ -91,20 +106,24 @@ def binary_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict:
 def multiclass_metrics(y_true: np.ndarray, y_pred: np.ndarray, num_classes: int = 5) -> Dict:
     """Full metric suite for 5-class KOA grading."""
     acc      = accuracy_score(y_true, y_pred)
+    bal_acc  = balanced_accuracy_score(y_true, y_pred)
     p, r, f1, _ = precision_recall_fscore_support(
         y_true, y_pred, average=None, labels=list(range(num_classes)), zero_division=0
     )
     macro_f1  = float(np.mean(f1))
     qwk       = quadratic_weighted_kappa(y_true, y_pred, num_classes)
     kappa     = cohen_kappa_score(y_true, y_pred, weights="linear")
+    mcc       = matthews_corrcoef(y_true, y_pred)
     cm        = confusion_matrix(y_true, y_pred, labels=list(range(num_classes)))
 
     return {
         "task"             : "Multi-class KOA (KL 0-4)",
         "accuracy"         : float(acc),
+        "balanced_accuracy": float(bal_acc),
         "macro_f1"         : macro_f1,
         "qwk"              : float(qwk),
         "kappa"            : float(kappa),
+        "mcc"              : float(mcc),
         "per_class_precision" : p.tolist(),
         "per_class_recall"    : r.tolist(),
         "per_class_f1"        : f1.tolist(),
@@ -193,14 +212,20 @@ def print_metrics(metrics: Dict) -> None:
     print(f"  {metrics['task']}")
     print(f"{'─'*60}")
     print(f"  Accuracy        : {metrics['accuracy']*100:.2f}%")
+    if "balanced_accuracy" in metrics:
+        print(f"  Balanced Acc    : {metrics['balanced_accuracy']*100:.2f}%")
     print(f"  Macro F1        : {metrics['macro_f1']:.4f}")
     if "qwk" in metrics:
         print(f"  QWK             : {metrics['qwk']:.4f}")
     if "kappa" in metrics:
         print(f"  Cohen's Kappa   : {metrics['kappa']:.4f}")
+    if "mcc" in metrics:
+        print(f"  MCC             : {metrics['mcc']:.4f}")
     if "sensitivity" in metrics:
         print(f"  Sensitivity     : {metrics['sensitivity']:.4f}")
         print(f"  Specificity     : {metrics['specificity']:.4f}")
+    if metrics.get("warning"):
+        print(f"  Warning         : {metrics['warning']}")
 
     print(f"\n  Per-class metrics:")
     names = metrics.get("class_names", [f"Class {i}" for i in range(len(metrics["per_class_f1"]))])

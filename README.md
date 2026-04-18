@@ -12,6 +12,7 @@ Knee_capstone_v2/
 │   ├── raw/
 │   │   ├── KOA_kaggle/         ← place Kaggle KOA dataset here
 │   │   └── KOP_binary/         ← place merged KOP datasets here
+│   ├── preprocessed/           ← auto-generated (domain-aligned crops)
 │   ├── processed/              ← auto-generated (pseudo-labels)
 │   └── dual_label/             ← auto-generated
 ├── models/checkpoints/         ← auto-generated (saved during training)
@@ -20,11 +21,15 @@ Knee_capstone_v2/
 ├── src/                        ← all Python source code
 │   ├── config.py               ← single source of truth for all settings
 │   ├── dataset.py              ← Dataset classes + CLAHE preprocessing
+│   ├── preprocessing.py        ← joint-focused preprocessing for KOP/KOA
 │   ├── models.py               ← CBAM, Teacher, Baseline, MultiTaskModel, Loss
 │   ├── train_teacher.py        ← Phase 3: train binary KOP teacher
 │   ├── pseudo_label.py         ← Phase 4: label KOA images with teacher
+│   ├── inspect_pseudo_labels.py← visual pseudo-label quality inspection
 │   ├── train_baselines.py      ← Phase 5: train single-task baselines
 │   ├── train_multitask.py      ← Phase 6: train full multi-task model
+│   ├── tune_multitask_optuna.py← Optuna hyperparameter tuning for multi-task model
+│   ├── ensemble_koa.py         ← KOA probability ensemble across checkpoints
 │   ├── evaluate.py             ← metrics (accuracy, F1, QWK, kappa)
 │   ├── gradcam.py              ← XAI: Grad-CAM + Clinical Attention Score
 │   ├── ablation.py             ← Phase 8: systematic ablation study
@@ -110,6 +115,18 @@ KOP_binary/
 python -m ipykernel install --user --name=knee_research --display-name "knee_research"
 ```
 
+### Step 4.5 - Preprocess KOP and KOA to a Shared Visual Domain
+
+```bash
+python src/preprocessing.py --target_size 512
+```
+
+This creates:
+- `data/preprocessed/KOP_binary`
+- `data/preprocessed/KOA_kaggle`
+
+All training scripts can then use `--use_preprocessed`.
+
 ### Step 5 — Generate Notebooks
 
 ```bash
@@ -134,12 +151,16 @@ Run each phase in order:
 |-------|--------|-------------|
 | 0 | `notebooks/00_environment_check.ipynb` | Verify setup |
 | 1 | `notebooks/01_data_exploration.ipynb` | Explore datasets |
-| **3** | `python src/train_teacher.py` | Train binary KOP teacher |
-| **4** | `python src/pseudo_label.py` | Label KOA images with teacher |
-| **5** | `python src/train_baselines.py` | Single-task baselines |
-| **6** | `python src/train_multitask.py` | Train full multi-task model |
-| **7** | `python src/gradcam.py` | Grad-CAM + Clinical Attention Score |
-| **8** | `python src/ablation.py` | Ablation study |
+| 2 | `python src/preprocessing.py` | Standardize KOP/KOA image domains |
+| **3** | `python src/train_teacher.py --use_preprocessed` | Train binary KOP teacher |
+| **4** | `python src/pseudo_label.py --use_preprocessed` | Label KOA images with teacher |
+| 4b | `python src/inspect_pseudo_labels.py` | Visual pseudo-label quality check |
+| **5** | `python src/train_baselines.py --use_preprocessed` | Single-task baselines |
+| **6** | `python src/train_multitask.py --use_preprocessed --kop_loss_type focal` | Train full multi-task model |
+| 6b | `python src/tune_multitask_optuna.py` | Hyperparameter tuning (Optuna) |
+| 6c | `python src/ensemble_koa.py --use_preprocessed` | Ensemble KOA predictions from multiple checkpoints |
+| **7** | `python src/gradcam.py --use_preprocessed` | Grad-CAM + Clinical Attention Score |
+| **8** | `python src/ablation.py --use_preprocessed` | Ablation study |
 | Final | `python src/visualize_results.py` | All paper figures |
 
 ---
@@ -150,14 +171,57 @@ All settings are in **`src/config.py`**. Key parameters:
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
-| `BATCH_SIZE` | 16 | Reduce to 8 if out of memory |
-| `IMG_SIZE` | 224 | Increase to 380 for higher accuracy (needs more memory) |
+| `BATCH_SIZE` | 8 | Default tuned for 512x512 on Apple Silicon |
+| `IMG_SIZE` | 512 | Matches preprocessed crop resolution |
 | `EPOCHS` | 50 | With early stopping |
 | `LEARNING_RATE` | 1e-4 | AdamW |
 | `ALPHA` | 0.3 | KOP loss weight |
 | `BETA` | 0.7 | KOA loss weight |
 | `PSEUDO_CONFIDENCE_THRESHOLD` | 0.85 | Minimum teacher confidence |
-| `BACKBONE` | `efficientnet_b3` | Change to `efficientnet_b4` for more capacity |
+| `BACKBONE` | `efficientnet_b3` | Supports `efficientnet_b3` or `efficientnet_b4` |
+
+---
+
+## 🎯 Advanced Optimization (Optuna + Transfer + Ensemble)
+
+### 1) Run Optuna tuning for multi-task training
+
+```bash
+python src/tune_multitask_optuna.py --trials 30 --epochs 12
+```
+
+Outputs:
+- `results/phase3_multitask/optuna_best_params.json`
+- `results/phase3_multitask/optuna_trials.json`
+
+### 2) Retrain with tuned parameters + staged transfer learning
+
+Use values from `optuna_best_params.json` in:
+
+```bash
+python src/train_multitask.py \
+  --use_preprocessed \
+  --backbone efficientnet_b4 \
+  --lr 1e-4 --wd 1e-4 \
+  --alpha 0.25 --beta 0.75 \
+  --dropout 0.3 \
+  --kop_loss_type focal \
+  --freeze_backbone_epochs 2 \
+  --backbone_lr_scale 0.2 \
+  --kop_loss_mode confidence_weighted_ce \
+  --kop_confidence_power 1.5 \
+  --kop_positive_boost 6.0 \
+  --use_weighted_sampler
+```
+
+### 3) Evaluate KOA ensemble from saved checkpoints
+
+```bash
+python src/ensemble_koa.py --use_preprocessed --models efficientnet_b4,densenet121,multitask
+```
+
+Output:
+- `results/phase3_multitask/koa_ensemble_results.json`
 
 ---
 
@@ -175,7 +239,8 @@ All settings are in **`src/config.py`**. Key parameters:
 | Model | KOA Accuracy | QWK | KOP Accuracy |
 |-------|-------------|-----|-------------|
 | EfficientNet-B3 (baseline) | ~85% | ~0.87 | — |
-| **Ours (Multi-Task + CBAM)** | **~89%** | **~0.91** | **~92%** |
+| EfficientNet-B4 (baseline) | ~86-88% | ~0.88-0.90 | — |
+| **Ours (Multi-Task + CBAM, B3/B4)** | **~89%+** | **~0.91+** | **~92%+** |
 
 ---
 
@@ -199,7 +264,7 @@ results/phase3_multitask/experiment_log.json ← final test metrics
 Input X-ray (224×224)
     │
     ▼
-EfficientNet-B3 Backbone (pretrained ImageNet)
+EfficientNet-B3/B4 Backbone (pretrained ImageNet)
     │  Feature maps [B, 1536, 7, 7]
     ▼
 CBAM Attention (Channel → Spatial)

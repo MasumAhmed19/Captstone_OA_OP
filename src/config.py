@@ -24,11 +24,19 @@ class Config:
     PROJECT_ROOT   = PROJECT_ROOT
     DATA_ROOT      = PROJECT_ROOT / "data"
     RAW_DATA       = DATA_ROOT / "raw"
+    PREPROCESSED_DATA = DATA_ROOT / "preprocessed"
     PROCESSED_DATA = DATA_ROOT / "processed"
     DUAL_LABEL_DIR = DATA_ROOT / "dual_label"
 
     KOA_RAW = RAW_DATA / "KOA_kaggle"
     KOP_RAW = RAW_DATA / "KOP_binary"
+    KOA_PREPROCESSED = PREPROCESSED_DATA / "KOA_kaggle"
+    KOP_PREPROCESSED = PREPROCESSED_DATA / "KOP_binary"
+
+    # Route train/eval scripts to raw or preprocessed datasets.
+    USE_PREPROCESSED_DATA = True
+    KOA_DATA_DIR = KOA_PREPROCESSED if USE_PREPROCESSED_DATA else KOA_RAW
+    KOP_DATA_DIR = KOP_PREPROCESSED if USE_PREPROCESSED_DATA else KOP_RAW
 
     CHECKPOINT_DIR = PROJECT_ROOT / "models" / "checkpoints"
     FINAL_DIR      = PROJECT_ROOT / "models" / "final"
@@ -37,6 +45,18 @@ class Config:
     FIGURES_DIR    = RESULTS_DIR / "figures"
 
     PSEUDO_LABELS_PATH = PROCESSED_DATA / "pseudo_labels_binary_kop.json"
+
+    @classmethod
+    def get_koa_data_dir(cls, use_preprocessed: bool = None) -> Path:
+        if use_preprocessed is None:
+            use_preprocessed = cls.USE_PREPROCESSED_DATA
+        return cls.KOA_PREPROCESSED if use_preprocessed else cls.KOA_RAW
+
+    @classmethod
+    def get_kop_data_dir(cls, use_preprocessed: bool = None) -> Path:
+        if use_preprocessed is None:
+            use_preprocessed = cls.USE_PREPROCESSED_DATA
+        return cls.KOP_PREPROCESSED if use_preprocessed else cls.KOP_RAW
 
     # ─────────────────────────────────────────────────────────────────────────
     # Device — auto-detect MPS (Apple Silicon) → CUDA → CPU
@@ -55,8 +75,10 @@ class Config:
     # ─────────────────────────────────────────────────────────────────────────
     # Data
     # ─────────────────────────────────────────────────────────────────────────
-    IMG_SIZE    = 224   # Resize target; increase to 380 only if memory allows
-    BATCH_SIZE  = 16    # Safe for Mac M4 16GB. Reduce to 8 if you get OOM
+    # Low-memory defaults tuned for Mac mini M4 (16 GB unified memory).
+    # You can still override per-run via CLI args.
+    IMG_SIZE    = 320
+    BATCH_SIZE  = 4
     NUM_WORKERS = 0     # Set to 0 on Mac to avoid multiprocessing pickle/fork errors
 
     # KOA — Kellgren-Lawrence grades 0-4
@@ -100,6 +122,20 @@ class Config:
     # Pseudo-labeling
     # ─────────────────────────────────────────────────────────────────────────
     PSEUDO_CONFIDENCE_THRESHOLD = 0.85   # Keep only high-confidence predictions
+    # If pseudo labels collapse to one class, add likely positives by osteo probability.
+    PSEUDO_TARGET_OSTEO_RATIO   = 0.15
+    PSEUDO_MIN_OSTEO_CONFIDENCE = 0.55
+    PSEUDO_ALLOW_LOW_CONF_RATIO_FILL = False
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Multi-task training robustness
+    # ─────────────────────────────────────────────────────────────────────────
+    MULTITASK_USE_WEIGHTED_SAMPLER = True
+    MULTITASK_KOP_CONFIDENCE_POWER = 1.5
+    MULTITASK_KOP_POSITIVE_BOOST   = 6.0
+    MULTITASK_KOP_LOSS_TYPE        = "focal"
+    KOP_FOCAL_ALPHA                = 0.25
+    KOP_FOCAL_GAMMA                = 2.0
 
     # ─────────────────────────────────────────────────────────────────────────
     # Augmentation (applied to training set only)
@@ -112,7 +148,15 @@ class Config:
     # ─────────────────────────────────────────────────────────────────────────
     # Model
     # ─────────────────────────────────────────────────────────────────────────
-    BACKBONE = "efficientnet_b3"
+    AVAILABLE_EFFICIENTNET_BACKBONES = [
+        "efficientnet_b0",
+        "efficientnet_b1",
+        "efficientnet_b2",
+        "efficientnet_b3",
+        "efficientnet_b4",
+    ]
+    TEACHER_BACKBONE = "efficientnet_b2"
+    BACKBONE = "efficientnet_b2"
     DROPOUT  = 0.3
 
     # ImageNet statistics (used by pretrained backbones)
@@ -124,6 +168,8 @@ class Config:
     # ─────────────────────────────────────────────────────────────────────────
     CLAHE_CLIP_LIMIT = 2.0
     CLAHE_TILE_GRID  = (8, 8)
+    PREPROCESS_TARGET_SIZE = 320
+    PREPROCESS_ROI_SCALE   = 0.6
 
     # ─────────────────────────────────────────────────────────────────────────
     # Reproducibility
@@ -138,5 +184,8 @@ Config.DEVICE = Config.get_device()
 if __name__ == "__main__":
     print(f"Project root : {Config.PROJECT_ROOT}")
     print(f"Device       : {Config.DEVICE}")
+    print(f"Preprocessed : {Config.USE_PREPROCESSED_DATA}")
+    print(f"KOA data     : {Config.KOA_DATA_DIR}")
+    print(f"KOP data     : {Config.KOP_DATA_DIR}")
     print(f"KOA raw      : {Config.KOA_RAW}")
     print(f"KOP raw      : {Config.KOP_RAW}")

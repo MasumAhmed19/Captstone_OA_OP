@@ -1,7 +1,7 @@
 """
 src/train_baselines.py — Phase 5: Train single-task baseline models on KOA.
 
-Trains ResNet-50, VGG-19, DenseNet-121, and EfficientNet-B3 (single-task)
+Trains ResNet-50, VGG-19, DenseNet-121, EfficientNet-B3, and EfficientNet-B4 (single-task)
 as comparison baselines. Results are saved for the paper comparison table.
 
 Usage:
@@ -46,6 +46,7 @@ BASELINES = [
     {"name": "vgg19",             "backbone": "vgg19",             "num_classes": 5},
     {"name": "densenet121",       "backbone": "densenet121",       "num_classes": 5},
     {"name": "efficientnet_b3",   "backbone": "efficientnet_b3",   "num_classes": 5},
+    {"name": "efficientnet_b4",   "backbone": "efficientnet_b4",   "num_classes": 5},
 ]
 
 
@@ -59,6 +60,11 @@ def parse_args(args_list=None):
     p.add_argument("--wd",         type=float, default=Config.WEIGHT_DECAY)
     p.add_argument("--patience",   type=int,   default=Config.EARLY_STOPPING_PATIENCE)
     p.add_argument("--seed",       type=int,   default=Config.SEED)
+    p.add_argument("--use_preprocessed", dest="use_preprocessed", action="store_true",
+                   help="Train baselines on data/preprocessed/KOA_kaggle")
+    p.add_argument("--use_raw", dest="use_preprocessed", action="store_false",
+                   help="Train baselines on data/raw/KOA_kaggle")
+    p.set_defaults(use_preprocessed=Config.USE_PREPROCESSED_DATA)
     return p.parse_args(args_list)
 
 
@@ -208,12 +214,15 @@ def train_baselines(args=None):
     print("  Phase 5: Baseline Experiments (Single-Task KOA)")
     print("=" * 60)
 
+    koa_root = Config.get_koa_data_dir(use_preprocessed=args.use_preprocessed)
+    print(f"  KOA root: {koa_root}")
+
     # ── Load datasets once (shared across baselines) ──────────────────────────
     print("\nLoading KOA datasets...")
     try:
         loaders = {
             split: DataLoader(
-                KOADataset(Config.KOA_RAW, split=split, transform=get_transforms(split)),
+                KOADataset(koa_root, split=split, transform=get_transforms(split)),
                 batch_size=args.batch_size,
                 shuffle=(split == "train"),
                 num_workers=Config.NUM_WORKERS

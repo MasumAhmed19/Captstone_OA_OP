@@ -2,15 +2,17 @@
 src/ablation.py — Phase 8: Systematic ablation study.
 
 Trains 4 model configurations to isolate the contribution of each component:
-    1. Baseline      — EfficientNet-B3, single-task KOA only
-    2. + CBAM        — EfficientNet-B3 + CBAM, single-task KOA only
-    3. + Multi-task  — EfficientNet-B3, dual heads (no CBAM)
-    4. Full model    — EfficientNet-B3 + CBAM, dual heads (our model)
+    1. Baseline      — EfficientNet-B3/B4, single-task KOA only
+    2. + CBAM        — EfficientNet-B3/B4 + CBAM, single-task KOA only
+    3. + Multi-task  — EfficientNet-B3/B4, dual heads (no CBAM)
+    4. Full model    — EfficientNet-B3/B4 + CBAM, dual heads (our model)
 
 Usage:
     python src/ablation.py
+    python src/ablation.py --backbone efficientnet_b4
 """
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -42,10 +44,10 @@ from src.utils import (
 # ─────────────────────────────────────────────────────────────────────────────
 
 class AblationBaseline(nn.Module):
-    """Config 1: EfficientNet-B3, single-task KOA."""
-    def __init__(self):
+    """Config 1: EfficientNet-B3/B4, single-task KOA."""
+    def __init__(self, backbone_name: str = Config.BACKBONE):
         super().__init__()
-        self.backbone = timm.create_model("efficientnet_b3", pretrained=True, num_classes=0)
+        self.backbone = timm.create_model(backbone_name, pretrained=True, num_classes=0)
         self.head     = nn.Sequential(
             nn.Dropout(Config.DROPOUT),
             nn.Linear(self.backbone.num_features, 512),
@@ -58,11 +60,11 @@ class AblationBaseline(nn.Module):
 
 
 class AblationWithCBAM(nn.Module):
-    """Config 2: EfficientNet-B3 + CBAM, single-task KOA."""
-    def __init__(self):
+    """Config 2: EfficientNet-B3/B4 + CBAM, single-task KOA."""
+    def __init__(self, backbone_name: str = Config.BACKBONE):
         super().__init__()
         self.backbone  = timm.create_model(
-            "efficientnet_b3", pretrained=True, features_only=True, out_indices=[4]
+            backbone_name, pretrained=True, features_only=True, out_indices=[4]
         )
         with torch.no_grad():
             dummy = torch.zeros(1, 3, Config.IMG_SIZE, Config.IMG_SIZE)
@@ -79,10 +81,10 @@ class AblationWithCBAM(nn.Module):
 
 
 class AblationMultiTaskNoCBAM(nn.Module):
-    """Config 3: EfficientNet-B3, dual heads, NO CBAM."""
-    def __init__(self):
+    """Config 3: EfficientNet-B3/B4, dual heads, NO CBAM."""
+    def __init__(self, backbone_name: str = Config.BACKBONE):
         super().__init__()
-        self.backbone  = timm.create_model("efficientnet_b3", pretrained=True, num_classes=0)
+        self.backbone  = timm.create_model(backbone_name, pretrained=True, num_classes=0)
         fd = self.backbone.num_features
         self.shared    = nn.Sequential(
             nn.Linear(fd, 512), nn.BatchNorm1d(512), nn.GELU(), nn.Dropout(Config.DROPOUT)
@@ -101,14 +103,14 @@ from src.models import MultiTaskKneeModel as AblationFull
 ABLATION_CONFIGS = [
     {
         "id"          : 1,
-        "name"        : "Baseline (EfficientNet-B3, KOA only)",
+        "name"        : "Baseline (EfficientNet, KOA only)",
         "model_class" : AblationBaseline,
         "multitask"   : False,
         "use_cbam"    : False,
     },
     {
         "id"          : 2,
-        "name"        : "+ CBAM (EfficientNet-B3 + CBAM, KOA only)",
+        "name"        : "+ CBAM (EfficientNet + CBAM, KOA only)",
         "model_class" : AblationWithCBAM,
         "multitask"   : False,
         "use_cbam"    : True,
@@ -178,12 +180,12 @@ def _train_multi_task_epoch(model, loader, criterion, optimizer, train=True):
     return acc, koa_preds_all, koa_labels_all
 
 
-def _run_ablation_config(cfg: dict, loaders_single: dict, loaders_dual: dict) -> dict:
+def _run_ablation_config(cfg: dict, loaders_single: dict, loaders_dual: dict, backbone_name: str) -> dict:
     label     = cfg["name"]
     multitask = cfg["multitask"]
 
     print(f"\n  ── Ablation Config {cfg['id']}: {label}")
-    model    = cfg["model_class"]().to(DEVICE)
+    model    = cfg["model_class"](backbone_name=backbone_name).to(DEVICE)
     loaders  = loaders_dual if multitask else loaders_single
 
     koa_weights = torch.tensor(Config.KOA_CLASS_WEIGHTS, dtype=torch.float32).to(DEVICE)
@@ -244,12 +246,41 @@ def _run_ablation_config(cfg: dict, loaders_single: dict, loaders_dual: dict) ->
 # Main
 # ─────────────────────────────────────────────────────────────────────────────
 
-def run_ablation():
+def _parse_args(args_list=None):
+    parser = argparse.ArgumentParser(description="Run ablation study")
+    parser.add_argument(
+        "--backbone",
+        type=str,
+        default=Config.BACKBONE,
+        choices=Config.AVAILABLE_EFFICIENTNET_BACKBONES,
+        help="Backbone to use in ablation experiments",
+    )
+    parser.add_argument("--use_preprocessed", dest="use_preprocessed", action="store_true",
+                        help="Use data/preprocessed/KOA_kaggle")
+    parser.add_argument("--use_raw", dest="use_preprocessed", action="store_false",
+                        help="Use data/raw/KOA_kaggle")
+    parser.set_defaults(use_preprocessed=Config.USE_PREPROCESSED_DATA)
+    return parser.parse_args(args_list)
+
+
+def run_ablation(args=None):
+    if args is None:
+        if "ipykernel" in sys.modules:
+            args = _parse_args([])
+        else:
+            args = _parse_args()
+    args.backbone = getattr(args, "backbone", Config.BACKBONE)
+    args.use_preprocessed = getattr(args, "use_preprocessed", Config.USE_PREPROCESSED_DATA)
+
+    backbone_name = args.backbone
+    koa_root = Config.get_koa_data_dir(use_preprocessed=args.use_preprocessed)
     set_all_seeds(Config.SEED)
 
     print("\n" + "=" * 60)
     print("  Phase 8: Ablation Study")
     print("=" * 60)
+    print(f"  Backbone: {backbone_name}")
+    print(f"  KOA root: {koa_root}")
 
     if not Config.PSEUDO_LABELS_PATH.exists():
         print(f"✗ Pseudo-labels not found. Run: python src/pseudo_label.py first.")
@@ -258,7 +289,7 @@ def run_ablation():
     # ── Single-task loaders (for configs 1 & 2) ───────────────────────────────
     loaders_single = {
         split: DataLoader(
-            KOADataset(Config.KOA_RAW, split=split, transform=get_transforms(split)),
+            KOADataset(koa_root, split=split, transform=get_transforms(split)),
             batch_size=BATCH, shuffle=(split == "train"), num_workers=Config.NUM_WORKERS,
         )
         for split in ["train", "val", "test"]
@@ -267,7 +298,7 @@ def run_ablation():
     # ── Dual-label loaders (for configs 3 & 4) ───────────────────────────────
     loaders_dual = {
         split: DataLoader(
-            DualLabelDataset(Config.KOA_RAW, Config.PSEUDO_LABELS_PATH, split=split,
+            DualLabelDataset(koa_root, Config.PSEUDO_LABELS_PATH, split=split,
                              transform=get_transforms(split)),
             batch_size=BATCH, shuffle=(split == "train"), num_workers=Config.NUM_WORKERS,
         )
@@ -276,7 +307,7 @@ def run_ablation():
 
     all_results = []
     for cfg in ABLATION_CONFIGS:
-        r = _run_ablation_config(cfg, loaders_single, loaders_dual)
+        r = _run_ablation_config(cfg, loaders_single, loaders_dual, backbone_name=backbone_name)
         all_results.append(r)
 
     # ── Summary ───────────────────────────────────────────────────────────────

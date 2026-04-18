@@ -5,15 +5,18 @@ Includes:
     ChannelAttention       — Channel-wise attention (CBAM component)
     SpatialAttention       — Spatial attention (CBAM component)
     CBAM                   — Convolutional Block Attention Module
-    BinaryKOPTeacher       — EfficientNet-B3 teacher for binary KOP
+    BinaryKOPTeacher       — EfficientNet-B0..B4 teacher for binary KOP
     SingleTaskBaseline     — Configurable single-task baseline (any backbone)
-    MultiTaskKneeModel     — EfficientNet-B3 + CBAM + dual-head (main model)
+    MultiTaskKneeModel     — EfficientNet-B0..B4 + CBAM + dual-head (main model)
+    FocalLoss              — Imbalance-aware focal objective for KOP task
     MultiTaskLoss          — Weighted KOP + KOA combined loss
 """
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import timm
+from typing import Optional
 
 from src.config import Config
 
@@ -88,20 +91,26 @@ class CBAM(nn.Module):
 
 class BinaryKOPTeacher(nn.Module):
     """
-    EfficientNet-B3 fine-tuned for binary KOP classification.
+    EfficientNet-B0..B4 fine-tuned for binary KOP classification.
     Used as the teacher to generate pseudo-labels for KOA images.
 
     Output: logits [B, 2]  (Normal=0, Osteoporosis=1)
     """
 
-    def __init__(self, pretrained: bool = True, dropout: float = Config.DROPOUT):
+    def __init__(
+        self,
+        pretrained: bool = True,
+        dropout: float = Config.DROPOUT,
+        backbone_name: str = Config.TEACHER_BACKBONE,
+    ):
         super().__init__()
+        self.backbone_name = backbone_name
         self.backbone = timm.create_model(
-            "efficientnet_b3",
+            backbone_name,
             pretrained=pretrained,
             num_classes=0,           # Remove classifier head
         )
-        feat_dim = self.backbone.num_features  # 1536 for EfficientNet-B3
+        feat_dim = self.backbone.num_features
 
         self.classifier = nn.Sequential(
             nn.Dropout(dropout),
@@ -129,14 +138,15 @@ class SingleTaskBaseline(nn.Module):
         - vgg19      / KOA
         - densenet121/ KOA
         - efficientnet_b3 / KOA
-        - efficientnet_b3 / KOP (binary)
+        - efficientnet_b4 / KOA
+        - efficientnet_b3 or b4 / KOP (binary)
 
     Output: logits [B, num_classes]
     """
 
     def __init__(
         self,
-        backbone_name: str = "efficientnet_b3",
+        backbone_name: str = Config.BACKBONE,
         num_classes: int = 5,
         pretrained: bool = True,
         dropout: float = Config.DROPOUT,
@@ -190,10 +200,10 @@ class SingleTaskBaseline(nn.Module):
 
 class MultiTaskKneeModel(nn.Module):
     """
-    EfficientNet-B3 + CBAM + shared layer + dual classification heads.
+    EfficientNet-B0..B4 + CBAM + shared layer + dual classification heads.
 
     Architecture:
-        backbone (EfficientNet-B3, pretrained)
+        backbone (EfficientNet-B0..B4, pretrained)
           └── feature maps [B, C, H, W]
               └── CBAM attention
                   └── global average pool → [B, C]
@@ -280,6 +290,33 @@ class MultiTaskKneeModel(nn.Module):
 # Multi-Task Loss
 # ─────────────────────────────────────────────────────────────────────────────
 
+class FocalLoss(nn.Module):
+    """Cross-entropy focal loss with optional class balancing weights."""
+
+    def __init__(
+        self,
+        alpha: float = 0.25,
+        gamma: float = 2.0,
+        weight: Optional[torch.Tensor] = None,
+        reduction: str = "mean",
+    ):
+        super().__init__()
+        self.alpha = alpha
+        self.gamma = gamma
+        self.weight = weight
+        self.reduction = reduction
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        ce = F.cross_entropy(logits, targets, weight=self.weight, reduction="none")
+        pt = torch.exp(-ce)
+        focal = self.alpha * ((1.0 - pt) ** self.gamma) * ce
+
+        if self.reduction == "none":
+            return focal
+        if self.reduction == "sum":
+            return focal.sum()
+        return focal.mean()
+
 class MultiTaskLoss(nn.Module):
     """
     Weighted combination of binary KOP and 5-class KOA losses.
@@ -296,15 +333,36 @@ class MultiTaskLoss(nn.Module):
         beta:  float = Config.BETA,
         device: torch.device = Config.DEVICE,
         label_smoothing: float = Config.LABEL_SMOOTHING,
+        kop_class_weights: Optional[list] = None,
+        kop_loss_type: str = Config.MULTITASK_KOP_LOSS_TYPE,
+        focal_alpha: float = Config.KOP_FOCAL_ALPHA,
+        focal_gamma: float = Config.KOP_FOCAL_GAMMA,
     ):
         super().__init__()
         self.alpha = alpha
         self.beta  = beta
+        self.kop_loss_type = kop_loss_type
 
-        kop_weights = torch.tensor(Config.KOP_CLASS_WEIGHTS, dtype=torch.float32).to(device)
+        if kop_class_weights is None:
+            kop_class_weights = Config.KOP_CLASS_WEIGHTS
+
+        kop_weights = torch.tensor(kop_class_weights, dtype=torch.float32).to(device)
         koa_weights = torch.tensor(Config.KOA_CLASS_WEIGHTS, dtype=torch.float32).to(device)
 
-        self.kop_criterion = nn.CrossEntropyLoss(weight=kop_weights)
+        # Keep reduction="none" so training can apply per-sample pseudo-label weights.
+        if self.kop_loss_type == "focal":
+            self.kop_criterion = FocalLoss(
+                alpha=focal_alpha,
+                gamma=focal_gamma,
+                weight=kop_weights,
+                reduction="none",
+            )
+        else:
+            self.kop_criterion = nn.CrossEntropyLoss(
+                weight=kop_weights,
+                reduction="none",
+                label_smoothing=label_smoothing,
+            )
         self.koa_criterion = nn.CrossEntropyLoss(
             weight=koa_weights,
             label_smoothing=label_smoothing,
@@ -316,8 +374,15 @@ class MultiTaskLoss(nn.Module):
         koa_pred: torch.Tensor,    # [B, 5]
         kop_true: torch.Tensor,    # [B]
         koa_true: torch.Tensor,    # [B]
+        kop_sample_weights: Optional[torch.Tensor] = None,  # [B]
     ):
-        loss_kop = self.kop_criterion(kop_pred, kop_true)
+        loss_kop_vec = self.kop_criterion(kop_pred, kop_true)
+        if kop_sample_weights is not None:
+            # Normalize around 1.0 to keep the global loss scale stable.
+            w = kop_sample_weights / (kop_sample_weights.mean() + 1e-8)
+            loss_kop = (loss_kop_vec * w).mean()
+        else:
+            loss_kop = loss_kop_vec.mean()
         loss_koa = self.koa_criterion(koa_pred, koa_true)
         total    = self.alpha * loss_kop + self.beta * loss_koa
         return total, loss_kop, loss_koa
@@ -329,7 +394,7 @@ class MultiTaskLoss(nn.Module):
 
 if __name__ == "__main__":
     device = Config.DEVICE
-    x      = torch.randn(2, 3, 224, 224).to(device)
+    x      = torch.randn(2, 3, Config.IMG_SIZE, Config.IMG_SIZE).to(device)
 
     print("── models.py self-test ─────────────────────────────────")
 
@@ -337,7 +402,7 @@ if __name__ == "__main__":
     out     = teacher(x)
     print(f"✓ BinaryKOPTeacher  output: {out.shape}")
 
-    baseline = SingleTaskBaseline("efficientnet_b3", num_classes=5, pretrained=False).to(device)
+    baseline = SingleTaskBaseline(Config.BACKBONE, num_classes=5, pretrained=False).to(device)
     out      = baseline(x)
     print(f"✓ SingleTaskBaseline output: {out.shape}  params: {baseline.num_parameters():,}")
 

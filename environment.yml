@@ -32,3 +32,4 @@ dependencies:
     - imageio>=2.33.0
     - nbformat>=5.9.0
     - nbconvert>=7.10.0
+    - optuna>=3.6.1

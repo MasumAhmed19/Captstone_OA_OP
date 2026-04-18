@@ -1,5 +1,5 @@
 """
-create_notebooks.py — Generate all 8 Jupyter notebooks for the project.
+create_notebooks.py — Generate all project Jupyter notebooks.
 
 Run this script ONCE after setting up the environment:
     python create_notebooks.py
@@ -290,7 +290,7 @@ if sample_path:
 def nb_02():
     cells = [
         md("# 02 — Train Binary KOP Teacher Model\n\n"
-           "Trains EfficientNet-B3 for binary KOP classification (Normal / Osteoporosis). "
+           "Trains EfficientNet-B3/B4 for binary KOP classification (Normal / Osteoporosis). "
            "This teacher is used to generate pseudo-labels in the next phase."),
         code("""
 import sys
@@ -316,6 +316,7 @@ args = argparse.Namespace(
     wd         = Config.WEIGHT_DECAY,
     patience   = Config.EARLY_STOPPING_PATIENCE,
     seed       = Config.SEED,
+    backbone   = Config.TEACHER_BACKBONE,
     no_pretrain = False,
 )
 
@@ -337,8 +338,12 @@ test_loader = DataLoader(test_ds, batch_size=Config.BATCH_SIZE, shuffle=False, n
 
 from src.utils import load_checkpoint
 from src.models import BinaryKOPTeacher
-best_model = BinaryKOPTeacher(pretrained=False).to(Config.DEVICE)
-load_checkpoint(Config.CHECKPOINT_DIR / "teacher" / "best.pth", best_model, device=Config.DEVICE)
+import torch
+teacher_ckpt_path = Config.CHECKPOINT_DIR / "teacher" / "best.pth"
+teacher_ckpt = torch.load(teacher_ckpt_path, map_location="cpu")
+teacher_backbone = teacher_ckpt.get("backbone", Config.TEACHER_BACKBONE)
+best_model = BinaryKOPTeacher(pretrained=False, backbone_name=teacher_backbone).to(Config.DEVICE)
+load_checkpoint(teacher_ckpt_path, best_model, device=Config.DEVICE)
 
 metrics = evaluate_single_task(best_model, test_loader, Config.DEVICE, task="kop")
 from src.evaluate import print_metrics
@@ -429,7 +434,7 @@ for g in sorted(by_grade.keys()):
 def nb_04():
     cells = [
         md("# 04 — Baseline Experiments\n\n"
-           "Train single-task KOA classifiers for paper comparison table."),
+           "Train single-task KOA classifiers (including EfficientNet-B4) for the paper comparison table."),
         code("""
 import sys
 from pathlib import Path
@@ -443,6 +448,22 @@ set_all_seeds(Config.SEED)
         code("""
 from src.train_baselines import train_baselines
 results = train_baselines()
+"""),
+        md("## Train Only EfficientNet-B4 (Optional)"),
+        code("""
+import argparse
+from src.train_baselines import train_baselines
+
+b4_args = argparse.Namespace(
+    model="efficientnet_b4",
+    epochs=Config.EPOCHS,
+    batch_size=Config.BATCH_SIZE,
+    lr=Config.LEARNING_RATE,
+    wd=Config.WEIGHT_DECAY,
+    patience=Config.EARLY_STOPPING_PATIENCE,
+    seed=Config.SEED,
+)
+_ = train_baselines(b4_args)
 """),
         md("## View Results Table"),
         code("""
@@ -481,7 +502,7 @@ for backbone_dir in sorted(ckpt_dir.iterdir()):
 def nb_05():
     cells = [
         md("# 05 — Multi-Task Model Training\n\n"
-           "Train EfficientNet-B3 + CBAM with dual heads (binary KOP + 5-class KOA)."),
+           "Train EfficientNet-B3/B4 + CBAM with dual heads (binary KOP + 5-class KOA)."),
         code("""
 import sys
 from pathlib import Path
@@ -498,20 +519,45 @@ import argparse
 from src.train_multitask import train_multitask
 
 args = argparse.Namespace(
-    epochs     = Config.EPOCHS,
-    batch_size = Config.BATCH_SIZE,
-    lr         = Config.LEARNING_RATE,
-    wd         = Config.WEIGHT_DECAY,
-    alpha      = Config.ALPHA,
-    beta       = Config.BETA,
-    patience   = Config.EARLY_STOPPING_PATIENCE,
-    seed       = Config.SEED,
-    resume     = None,
+    epochs=Config.EPOCHS,
+    batch_size=Config.BATCH_SIZE,
+    lr=Config.LEARNING_RATE,
+    wd=Config.WEIGHT_DECAY,
+    alpha=Config.ALPHA,
+    beta=Config.BETA,
+    patience=Config.EARLY_STOPPING_PATIENCE,
+    seed=Config.SEED,
+    resume=None,
+    backbone=Config.BACKBONE,
+    dropout=Config.DROPOUT,
+    freeze_backbone_epochs=2,
+    backbone_lr_scale=0.2,
+    kop_loss_mode="confidence_weighted_ce",
+    kop_confidence_power=Config.MULTITASK_KOP_CONFIDENCE_POWER,
+    kop_positive_boost=Config.MULTITASK_KOP_POSITIVE_BOOST,
+    min_kop_positive_rate_warn=0.05,
+    use_weighted_sampler=Config.MULTITASK_USE_WEIGHTED_SAMPLER,
 )
-model, history = train_multitask.__wrapped__(args) if hasattr(train_multitask, '__wrapped__') else None, None
+model, history = train_multitask(args)
+"""),
+        md("## Optional: Optuna Tuning (Short Run)"),
+        code("""
+import argparse
+from src.tune_multitask_optuna import run_tuning
 
-# If above fails run from script instead:
-# !python ../src/train_multitask.py
+tune_args = argparse.Namespace(
+    trials=10,
+    epochs=8,
+    patience=3,
+    timeout=0,
+    seed=Config.SEED,
+    study_name="multitask_qwk_tuning",
+    storage="",
+    num_workers=Config.NUM_WORKERS,
+    backbones="efficientnet_b3,efficientnet_b4",
+)
+
+run_tuning(tune_args)
 """),
         md("## Live Monitoring\n"
            "Open a terminal and run TensorBoard (if you add TB logging later):\n"
@@ -569,11 +615,14 @@ import torch
 from src.models import MultiTaskKneeModel
 from src.utils import load_checkpoint
 
-model = MultiTaskKneeModel(pretrained=False).to(Config.DEVICE)
 ckpt_path = Config.CHECKPOINT_DIR / "multitask" / "best.pth"
 if ckpt_path.exists():
+    ckpt_meta = torch.load(ckpt_path, map_location="cpu")
+    mt_backbone = ckpt_meta.get("backbone", Config.BACKBONE)
+    model = MultiTaskKneeModel(backbone_name=mt_backbone, pretrained=False).to(Config.DEVICE)
     ckpt = load_checkpoint(ckpt_path, model, device=Config.DEVICE)
     model.eval()
+    print(f"✓ Backbone: {mt_backbone}")
     print(f"✓ Model loaded from epoch {ckpt.get('epoch')}")
 else:
     print("✗ Checkpoint not found. Train multi-task model first.")
@@ -668,7 +717,7 @@ generate_all_figures()
 import json
 from src.evaluate import print_results_table
 
-# Combine baselines + multitask results
+    # Combine baselines + multitask results
 all_results = []
 
 # Baselines
@@ -683,9 +732,11 @@ if mt_path.exists():
     with open(mt_path) as f:
         log = json.load(f)
     koa = log.get("results", {}).get("koa", {})
+    cfg = log.get("config", {})
+    backbone = cfg.get("backbone", Config.BACKBONE)
     if koa:
         all_results.append({
-            "name"     : "Ours (EfficientNet-B3 + CBAM, Multi-task)",
+            "name"     : f"Ours ({backbone} + CBAM, Multi-task)",
             "accuracy" : koa.get("accuracy", 0),
             "macro_f1" : koa.get("macro_f1", 0),
             "qwk"      : koa.get("qwk", 0),
@@ -696,6 +747,19 @@ if all_results:
     print_results_table(all_results)
 else:
     print("No results found. Train models first.")
+"""),
+        md("## Ensemble KOA Results"),
+        code("""
+ens_path = Config.RESULTS_DIR / "phase3_multitask" / "koa_ensemble_results.json"
+if ens_path.exists():
+    with open(ens_path) as f:
+        ens = json.load(f)
+    ens_m = ens.get("ensemble", {})
+    print("Ensemble models:", ", ".join(ens.get("models", [])))
+    print(f"Ensemble KOA Accuracy: {100*ens_m.get('accuracy', 0):.2f}%")
+    print(f"Ensemble KOA QWK     : {ens_m.get('qwk', 0):.4f}")
+else:
+    print("Run: python src/ensemble_koa.py --models efficientnet_b4,densenet121,multitask")
 """),
         md("## Ablation Study Table"),
         code("""
@@ -736,6 +800,103 @@ print("and call: stats.ttest_rel(baseline_correct, multitask_correct)")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Notebook 8 — Tuning + Ensemble
+# ─────────────────────────────────────────────────────────────────────────────
+
+def nb_08():
+    cells = [
+        md("# 08 — Hyperparameter Tuning & Ensemble\n\n"
+           "Run Optuna tuning (B3/B4), retrain with best params, and evaluate KOA ensemble."),
+        code("""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path().resolve().parent))
+
+import json
+from src.config import Config
+"""),
+        md("## Run Optuna (B3 + B4 search)"),
+        code("""
+import argparse
+from src.tune_multitask_optuna import run_tuning
+
+args = argparse.Namespace(
+    trials=20,
+    epochs=10,
+    patience=3,
+    timeout=0,
+    seed=Config.SEED,
+    study_name="multitask_qwk_tuning",
+    storage="",
+    num_workers=Config.NUM_WORKERS,
+    backbones="efficientnet_b3,efficientnet_b4",
+)
+run_tuning(args)
+"""),
+        md("## Read Best Params"),
+        code("""
+best_path = Config.RESULTS_DIR / "phase3_multitask" / "optuna_best_params.json"
+if best_path.exists():
+    with open(best_path) as f:
+        best = json.load(f)
+    print(f"Best KOA QWK: {best.get('best_value', 0):.4f}")
+    print("Best params:")
+    for k, v in best.get("best_params", {}).items():
+        print(f"  {k}: {v}")
+else:
+    print("No Optuna results found. Run tuning cell first.")
+"""),
+        md("## Train Multi-task Model with Best Params"),
+        code("""
+import argparse
+from src.train_multitask import train_multitask
+
+best_path = Config.RESULTS_DIR / "phase3_multitask" / "optuna_best_params.json"
+if best_path.exists():
+    with open(best_path) as f:
+        best = json.load(f).get("best_params", {})
+
+    args = argparse.Namespace(
+        epochs=Config.EPOCHS,
+        batch_size=best.get("batch_size", Config.BATCH_SIZE),
+        lr=best.get("lr", Config.LEARNING_RATE),
+        wd=best.get("wd", Config.WEIGHT_DECAY),
+        alpha=best.get("alpha", Config.ALPHA),
+        beta=1.0 - best.get("alpha", Config.ALPHA),
+        patience=Config.EARLY_STOPPING_PATIENCE,
+        seed=Config.SEED,
+        resume=None,
+        backbone=best.get("backbone", Config.BACKBONE),
+        dropout=best.get("dropout", Config.DROPOUT),
+        freeze_backbone_epochs=best.get("freeze_backbone_epochs", 2),
+        backbone_lr_scale=best.get("backbone_lr_scale", 0.2),
+        kop_loss_mode=best.get("kop_loss_mode", "confidence_weighted_ce"),
+        kop_confidence_power=best.get("kop_confidence_power", Config.MULTITASK_KOP_CONFIDENCE_POWER),
+        kop_positive_boost=best.get("kop_positive_boost", Config.MULTITASK_KOP_POSITIVE_BOOST),
+        min_kop_positive_rate_warn=0.05,
+        use_weighted_sampler=best.get("use_weighted_sampler", Config.MULTITASK_USE_WEIGHTED_SAMPLER),
+    )
+    _ = train_multitask(args)
+else:
+    print("No Optuna best params found. Run tuning first.")
+"""),
+        md("## KOA Ensemble Evaluation"),
+        code("""
+import argparse
+from src.ensemble_koa import run_ensemble
+
+args = argparse.Namespace(
+    models="efficientnet_b4,densenet121,multitask",
+    batch_size=Config.BATCH_SIZE,
+    save_json=True,
+)
+run_ensemble(args)
+"""),
+    ]
+    return nb(cells)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Main
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -754,6 +915,7 @@ def main():
         ("05_multitask_training.ipynb",  nb_05()),
         ("06_xai_gradcam.ipynb",         nb_06()),
         ("07_results_analysis.ipynb",    nb_07()),
+        ("08_tuning_ensemble.ipynb",     nb_08()),
     ]
 
     for filename, notebook in notebooks:
